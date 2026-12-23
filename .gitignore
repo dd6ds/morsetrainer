@@ -1,0 +1,21 @@
+# Rust-Build
+/target/
+**/*.rs.bk
+*.pdb
+
+# Pakete aus build.sh
+/dist/
+
+# Lokaler Lernstand (persönliche Daten)
+morsetrainer-daten.json
+morsetrainer-daten.tmp
+
+# Editoren / Betriebssysteme
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Hinweis: Cargo.lock gehört ins Repository (Programm, keine Bibliothek).

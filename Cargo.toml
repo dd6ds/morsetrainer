@@ -1,0 +1,15 @@
+[package]
+name = "morsetrainer"
+version = "0.0.1"
+edition = "2021"
+description = "Offline Koch-Morse-Trainer (TIPPEN + GEBEN, Statistiken, lokaler Lernstand)"
+license = "MIT"
+
+[dependencies]
+eframe = "0.35"
+cpal = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
