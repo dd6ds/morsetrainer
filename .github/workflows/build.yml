@@ -2,148 +2,97 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, master]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # ---------------------------------------------------------------- Linux, Windows, macOS
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    env:
-      # Optionales Code-Signing für Windows: Repository-Secrets
-      #   WINDOWS_PFX_BASE64  = base64 der .pfx-Datei
-      #   WINDOWS_PFX_PASSWORD = Passwort der .pfx-Datei
-      HAS_WINDOWS_CERT: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-amd64,   os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu }
-          - { name: linux-arm64,   os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
-          - { name: windows-amd64, os: windows-latest,   target: x86_64-pc-windows-msvc }
-          - { name: windows-arm64, os: windows-11-arm,   target: aarch64-pc-windows-msvc }
-          - { name: macos-arm64,   os: macos-15,         target: aarch64-apple-darwin }
-          - { name: macos-amd64,   os: macos-15,         target: x86_64-apple-darwin }
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: windows, os: ubuntu-24.04 }
+          - { name: macos, os: macos-latest }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - name: Rust installieren
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+      - name: Systempakete (Linux)
+        if: matrix.name == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
-      # OpenSSL wird mitkompiliert und braucht dafür Perl
-      - name: Perl sicherstellen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Get-Command perl -ErrorAction SilentlyContinue)) {
-            choco install strawberryperl -y --no-progress
-            "C:\Strawberry\perl\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
-          }
+      - name: Systempakete (Windows-Cross-Build)
+        if: matrix.name == 'windows'
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 zip
+
+      - name: Rust aktualisieren
+        run: rustup update stable --no-self-update && rustup default stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
-
-      - name: Tests
-        if: "!contains(matrix.target, 'x86_64-apple')"
-        run: cargo test --release --target ${{ matrix.target }}
+          key: ${{ matrix.name }}
 
       - name: Bauen
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Windows-EXE signieren
-        if: runner.os == 'Windows' && env.HAS_WINDOWS_CERT == 'true'
-        shell: pwsh
-        env:
-          PFX_B64: ${{ secrets.WINDOWS_PFX_BASE64 }}
-          PFX_PASS: ${{ secrets.WINDOWS_PFX_PASSWORD }}
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP "sign.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
-          $exe = "target/${{ matrix.target }}/release/tapo-control.exe"
-          & $signtool.FullName sign /fd sha256 /tr http://time.certum.pl /td sha256 /d "Tapo Control" /f $pfx /p $env:PFX_PASS $exe
-          if ($LASTEXITCODE -ne 0) { Remove-Item $pfx; exit 1 }
-          Remove-Item $pfx
-          & $signtool.FullName verify /pa /v $exe | Select-String "Issued to|Signing Certificate Chain|Successfully verified"
-
-      - name: Paket erstellen (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/tapo-control dist/
-          cp README.md LICENSE dist/
-          tar -C dist -czf tapo-control-${{ matrix.name }}.tar.gz .
-
-      - name: Paket erstellen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/tapo-control.exe dist/
-          Copy-Item README.md, LICENSE dist/
-          Compress-Archive -Path dist/* -DestinationPath tapo-control-${{ matrix.name }}.zip
+        run: sh build.sh ${{ matrix.name }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: tapo-control-${{ matrix.name }}
-          path: tapo-control-${{ matrix.name }}.*
+          name: morsetrainer-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
 
-  # ---------------------------------------------------------------- FreeBSD (VM)
   freebsd:
-    name: freebsd-${{ matrix.arch }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
+    name: freebsd
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
-      - name: In FreeBSD-VM bauen
+      - uses: actions/checkout@v7
+
+      - name: Bauen in FreeBSD-VM
         uses: vmactions/freebsd-vm@v1
         with:
-          release: "14.3"
-          arch: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}
-          usesh: true
-          mem: 8192
-          prepare: |
-            pkg install -y rust pkgconf
+          release: "14"
+          prepare: pkg install -y rust alsa-lib pkgconf
           run: |
-            # FreeBSD bringt OpenSSL im Basissystem mit → nicht mitkompilieren
-            cargo test --release --no-default-features --features gui
-            cargo build --release --no-default-features --features gui
-            mkdir -p dist
-            cp target/release/tapo-control README.md LICENSE dist/
-            tar -C dist -czf tapo-control-freebsd-${{ matrix.arch }}.tar.gz .
+            export CARGO_TARGET_DIR=/tmp/target
+            sh build.sh freebsd
+
       - uses: actions/upload-artifact@v7
         with:
-          name: tapo-control-freebsd-${{ matrix.arch }}
-          path: tapo-control-freebsd-${{ matrix.arch }}.tar.gz
+          name: morsetrainer-freebsd
+          path: dist/*
+          if-no-files-found: error
 
-  # ---------------------------------------------------------------- Release bei Tag v*
+  # Nur bei Tags wie v1.0.0: GitHub-Release mit allen Paketen anlegen
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, freebsd]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          path: artifacts
+          path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*
+
+      - name: Prüfsummen
+        run: cd dist && sha256sum morsetrainer-* > SHA256SUMS
+
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "MorseTrainer $GITHUB_REF_NAME" --generate-notes
